@@ -6,8 +6,8 @@
 #include "pico/cyw43_arch.h"
 
 // Wifi information
-#define WIFI_SSID "V. Hunter Adams’s iPhone"
-#define WIFI_PASSWORD ""
+#define WIFI_SSID "iPhone m"
+#define WIFI_PASSWORD "password"
 uint32_t country = CYW43_COUNTRY_USA ;
 uint32_t auth = CYW43_AUTH_WPA2_MIXED_PSK ;
 

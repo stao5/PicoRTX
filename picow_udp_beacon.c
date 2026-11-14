@@ -16,11 +16,10 @@
 #include "connect.h"
 // Protothreads
 #include "pt_cornell_rp2040_v1_4.h"
-
+// IPv4
+#include "local_config.h"
 // Destination port and IP address
 #define UDP_PORT 1234
-#define BEACON_TARGET "172.20.10.2"
-
 // Maximum length of our message
 #define BEACON_MSG_LEN_MAX 127
 
@@ -158,6 +157,9 @@ int main() {
     if (connectWifi(country, WIFI_SSID, WIFI_PASSWORD, auth)) {
       printf("Failed connection.\n") ;
     }
+
+    printf("Pico IP: %s\n",
+       ip4addr_ntoa(netif_ip_addr4(netif_default)));
 
     // Initialize semaphore
     sem_init(&new_message, 0, 1) ;
