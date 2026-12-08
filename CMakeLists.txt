@@ -12,7 +12,7 @@ if (EXISTS ${picoVscode})
     include(${picoVscode})
 endif()
 # ====================================================================================
-set(PICO_BOARD pico_w CACHE STRING "Board type")
+set(PICO_BOARD pico2_w CACHE STRING "Board type")
 
 # cmake version
 cmake_minimum_required(VERSION 3.13)
@@ -28,7 +28,7 @@ pico_sdk_init()
 
 add_executable(picow_udp_beacon_background)
 
-target_sources(picow_udp_beacon_background PRIVATE picow_udp_beacon.c)
+target_sources(picow_udp_beacon_background PRIVATE master_test_ip.c)
 
 target_include_directories(picow_udp_beacon_background PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}

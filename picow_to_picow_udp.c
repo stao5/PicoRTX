@@ -88,7 +88,7 @@
 // udp constants
 #define UDP_PORT 4444
 #define UDP_MSG_LEN_MAX 1024
-#define UDP_TARGET_DESK "192.168.1.9" //desktop
+#define UDP_TARGET_MASTER "172.20.10.13" // master pico
 #define UDP_TARGET_BROADCAST "255.255.255.255"
 //#define UDP_INTERVAL_MS 10 // not used
 // should resolve to a actual addr after pairing
@@ -100,13 +100,15 @@ enum packet_lengths {command, ack, data} packet_length = command ;
 // =======================================
 // necessary to connect to wireless
 // !!! Do NOT post this info !!!
-#define WIFI_SSID "xxxx"
-#define WIFI_PASSWORD "xxxx"
+#define WIFI_SSID "iPhone"
+#define WIFI_PASSWORD ""
+
+#define SLAVE_ID 2
 
 // =======================================
 // protothreads and thread communication
 #include "pt_cornell_rp2040_v1_1_2.h"
-char recv_data[UDP_MSG_LEN_MAX];
+char recv_data[UDP_MSG_LEN_MAX + 1];
 char send_data[UDP_MSG_LEN_MAX];
 
 // payload to led blink
@@ -114,7 +116,8 @@ char send_data[UDP_MSG_LEN_MAX];
 int blink_time, remote_blink_time ;
 // interthread communicaition
 // signal threads for sned/recv data
-struct pt_sem new_udp_recv_s, new_udp_send_s ;
+struct pt_sem new_udp_recv_s, new_udp_send_s;
+struct pt_sem ready_s;
 // mode: send/echo
 // send mode is in chage here, defined by seril input
 // both units default to echo
@@ -189,7 +192,13 @@ udpecho_raw_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p,
 
   if (p != NULL) {
     //printf("p payload in call back: = %s\n", p->payload);
-    memcpy(recv_data, p->payload, UDP_MSG_LEN_MAX);
+    memset(recv_data, 0, sizeof(recv_data));
+    uint16_t len = p->tot_len;
+
+    if (len > UDP_MSG_LEN_MAX)
+        len = UDP_MSG_LEN_MAX;
+
+    pbuf_copy_partial(p, recv_data, len, 0);
     // can signal from an ISR -- BUT NEVER wait in an ISR
     PT_SEM_SIGNAL(pt, &new_udp_recv_s) ;
     
@@ -210,7 +219,7 @@ udpecho_raw_init(void)
   if (udpecho_raw_pcb != NULL) {
     err_t err;
     // netif_ip4_addr returns the picow ip address
-    err = udp_bind(udpecho_raw_pcb, netif_ip4_addr(netif_list), UDP_PORT); //DHCP addr
+    err = udp_bind(udpecho_raw_pcb, IP_ADDR_ANY, UDP_PORT); //DHCP addr
 
     if (err == ERR_OK) {
       udp_recv(udpecho_raw_pcb, udpecho_raw_recv, NULL);
@@ -255,7 +264,7 @@ static PT_THREAD (protothread_udp_send(struct pt *pt))
                 ipaddr_aton(udp_target_pico, &addr);
             }
             else{
-                ipaddr_aton(UDP_TARGET_DESK, &addr);
+                ipaddr_aton(UDP_TARGET_MASTER, &addr);
             }         
         }
         // broadcast mode makes sure that another pico sees the packet
@@ -320,14 +329,16 @@ static PT_THREAD (protothread_udp_recv(struct pt *pt))
         PT_SEM_WAIT(pt, &new_udp_recv_s) ;       
         
         // parse command         
-          token = strtok(recv_data, "  ");
-          strcpy(arg1, token) ;
-          token = strtok(NULL, "  ");
-          strcpy(arg2, token) ;
-          token = strtok(NULL, "  ");
-          strcpy(arg3, token) ;
-          token = strtok(NULL, "  ");
-          strcpy(arg4, token) ;
+        // Handle discovery command
+        if (memcmp(recv_data, "ready", 5) == 0 &&
+            recv_data[5] == '\0') {
+
+            PT_SEM_SIGNAL(pt, &ready_s);
+            continue;
+        }
+
+        // Parse existing commands without modifying binary data
+        sscanf(recv_data, "%31s %31s", arg1, arg2);
 
           // is this a pairing packet (starts with IP)
           // if so, parse address 
@@ -558,6 +569,33 @@ static PT_THREAD (protothread_serial(struct pt *pt))
 } // serial thread
 
 
+// 
+// Testing sequence
+//
+// Slave discovery
+static PT_THREAD(protothread_discovery(struct pt *pt))
+{
+    PT_BEGIN(pt);
+
+    while (1) {
+
+        PT_SEM_WAIT(pt, &ready_s);
+
+        memset(send_data, 0, UDP_MSG_LEN_MAX);
+        sprintf(send_data, "id %d", SLAVE_ID);
+
+        packet_length = command;
+
+        PT_SEM_SIGNAL(pt, &new_udp_send_s);
+
+        printf("Responding with ID %d\n", SLAVE_ID);
+
+        PT_YIELD(pt);
+    }
+
+    PT_END(pt);
+}
+
 // ====================================================
 int main() {
   // =======================
@@ -588,6 +626,10 @@ int main() {
 
     //============================
     // set up UDP recenve ISR handler
+    PT_SEM_INIT(&new_udp_send_s, 0);
+    PT_SEM_INIT(&new_udp_recv_s, 0);
+    PT_SEM_INIT(&ready_s, 0);
+
     udpecho_raw_init();
 
       //========================================
@@ -601,14 +643,14 @@ int main() {
   // init the thread control semaphores
   // for the send/receive
   // recv semaphone is set by an ISR
-  PT_SEM_INIT(&new_udp_send_s, 0) ;
-  PT_SEM_INIT(&new_udp_recv_s, 0) ;
+
 
   //printf("Starting threads\n") ;
     // note that the ORDER of adding the threads is
     // important here for perfromance with the async
     // WIFI interface
   pt_add_thread(protothread_udp_recv);
+  pt_add_thread(protothread_discovery);
   pt_add_thread(protothread_udp_send);
   pt_add_thread(protothread_toggle_cyw43) ;
   pt_add_thread(protothread_serial) ;
