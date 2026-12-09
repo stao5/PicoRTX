@@ -635,7 +635,7 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
       global_state.pitch += rot_mov * ROTATION_SPEED * STATE_DT;
     }
 
-    global_state.ambient_light = left_encoder_count * 0.01;
+    global_state.ambient_light = left_encoder_count * LEFT_ENC_INC;
 
     // if (count == 20) {
     //   printf("Camera: (%.2f, %.2f, %.2f), "
@@ -685,7 +685,7 @@ static PT_THREAD(protothread_frame(struct pt *pt)) {
                        global_state.pitch,
                        global_state.ambient_light};
 
-      send_udp_message(seen_ip_addrs, UDP_PORT, &m, sizeof(m));
+      send_udp_message(&seen_ip_addrs[i], UDP_PORT, &m, sizeof(m));
     }
   } // END WHILE(1)
 
