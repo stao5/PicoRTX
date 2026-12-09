@@ -54,6 +54,8 @@
 // -------------------------------------------------------------
 
 #define TIME_5S_US 5000000
+#define TIME_500MS_US 500000
+
 #define MAX_WORKERS 4
 
 #define STATE_UPDATE_US 10000
@@ -78,6 +80,10 @@
 // Maximum length of our message
 #define BEACON_MSG_LEN_MAX 127
 
+// =============
+// HW Macros
+// =============
+
 // ADC setup
 #define ADC_PIN0 26
 #define ADC_PIN1 27
@@ -88,9 +94,9 @@
 #define ADC_MUX_LY 2
 
 // GPIOs
-#define GPIO_LSW   5
-#define GPIO_LB   6
-#define GPIO_LA   7
+#define GPIO_LSW 5
+#define GPIO_LB 6
+#define GPIO_LA 7
 #define GPIO_RB 20
 #define GPIO_RA 21
 #define GPIO_RSW 22
@@ -125,7 +131,7 @@ queue_t rx_queue; // in main: queue_init(&rx_queue, sizeof(udp_msg_t), 8);
 
 ip_addr_t seen_ip_addrs[MAX_WORKERS];
 bool active_workers[MAX_WORKERS];
-char tot_workers = 0;
+uint8_t tot_workers = 0;
 
 // =====================
 // RTX and state globals
@@ -140,9 +146,9 @@ typedef struct Point3_t {
 
 // System state struct
 typedef struct {
-    Point3 camera_loc;
-    float yaw;
-    float pitch;
+  Point3 camera_loc;
+  float yaw;
+  float pitch;
 } syst_state_t;
 
 // State calculation globals
@@ -222,85 +228,89 @@ void udpecho_raw_init(void) {
 }
 
 // GPIO ISRs
+// The SDK's GPIO handler checks and acknowledges each pin's events, then calls
+// gpio_callback once per pin that fired, so these only do the pin's own work.
 static void gpio_lsw_isr(void) {
-    static uint32_t last_time = 0;
+  static uint32_t last_time = 0;
+  uint32_t now = time_us_32();
 
-    if (gpio_get_irq_event_mask(GPIO_LSW) & GPIO_IRQ_EDGE_FALL) {
-        gpio_acknowledge_irq(GPIO_LSW, GPIO_IRQ_EDGE_FALL);
+  if (now - last_time < DEBOUNCE_SW_US)
+    return;
 
-        uint32_t now = time_us_32();
+  last_time = now;
 
-        if (now - last_time < DEBOUNCE_SW_US)
-            return;
-
-        last_time = now;
-
-        // Toggle rotation target
-        target_yaw = !target_yaw;
-    }
+  // Toggle rotation target
+  target_yaw = !target_yaw;
 }
 
 static void gpio_la_isr(void) {
-    static uint32_t last_time = 0;
+  static uint32_t last_time = 0;
+  uint32_t now = time_us_32();
 
-    if (gpio_get_irq_event_mask(GPIO_LA) & GPIO_IRQ_EDGE_FALL) {
-        gpio_acknowledge_irq(GPIO_LA, GPIO_IRQ_EDGE_FALL);
+  if (now - last_time < DEBOUNCE_US)
+    return;
 
-        uint32_t now = time_us_32();
+  last_time = now;
 
-        if (now - last_time < DEBOUNCE_US)
-            return;
-
-        last_time = now;
-
-        // Left encoder rotation
-        if (gpio_get(GPIO_LB)) {
-            left_encoder_count++;
-        }
-        else {
-            left_encoder_count--;
-        }
-    }
+  // Left encoder rotation
+  if (gpio_get(GPIO_LB)) {
+    left_encoder_count++;
+  } else {
+    left_encoder_count--;
+  }
 }
 
 static void gpio_ra_isr(void) {
-    static uint32_t last_time = 0;
+  static uint32_t last_time = 0;
+  uint32_t now = time_us_32();
 
-    if (gpio_get_irq_event_mask(GPIO_RA) & GPIO_IRQ_EDGE_FALL) {
-        gpio_acknowledge_irq(GPIO_RA, GPIO_IRQ_EDGE_FALL);
+  if (now - last_time < DEBOUNCE_US)
+    return;
 
-        uint32_t now = time_us_32();
+  last_time = now;
 
-        if (now - last_time < DEBOUNCE_US)
-            return;
-
-        last_time = now;
-
-        // Right encoder rotation
-        if (gpio_get(GPIO_RB)) {
-            right_encoder_count++;
-        }
-        else {
-            right_encoder_count--;
-        }
-    }
+  // Right encoder rotation
+  if (gpio_get(GPIO_RB)) {
+    right_encoder_count++;
+  } else {
+    right_encoder_count--;
+  }
 }
 
 static void gpio_rsw_isr(void) {
-    static uint32_t last_time = 0;
+  static uint32_t last_time = 0;
+  uint32_t now = time_us_32();
 
-    if (gpio_get_irq_event_mask(GPIO_RSW) & GPIO_IRQ_EDGE_FALL) {
-        gpio_acknowledge_irq(GPIO_RSW, GPIO_IRQ_EDGE_FALL);
+  if (now - last_time < DEBOUNCE_SW_US)
+    return;
 
-        uint32_t now = time_us_32();
+  last_time = now;
 
-        if (now - last_time < DEBOUNCE_SW_US)
-            return;
+  // Right switch pressed
+}
 
-        last_time = now;
+// Single callback for all our GPIO interrupts (one shared IRQ slot instead of
+// four). Called by the SDK with the pin that fired and its events.
+static void gpio_callback(uint gpio, uint32_t events) {
+  if (!(events & GPIO_IRQ_EDGE_FALL))
+    return;
 
-        // Right switch pressed
-    }
+  switch (gpio) {
+  case GPIO_LSW:
+    gpio_lsw_isr();
+    break;
+  case GPIO_LA:
+    gpio_la_isr();
+    break;
+  case GPIO_RA:
+    gpio_ra_isr();
+    break;
+  case GPIO_RSW:
+    gpio_rsw_isr();
+    break;
+  default:
+    break;
+  }
 }
 
 // -------------------------------------------------------------
@@ -340,20 +350,13 @@ void gpio_setup(void) {
   gpio_pull_up(GPIO_RA);
   gpio_pull_up(GPIO_RSW);
 
-  // Register interrupt handlers
-  gpio_add_raw_irq_handler(GPIO_LSW, gpio_lsw_isr);
-  gpio_add_raw_irq_handler(GPIO_LA, gpio_la_isr);
-  gpio_add_raw_irq_handler(GPIO_RA, gpio_ra_isr);
-  gpio_add_raw_irq_handler(GPIO_RSW, gpio_rsw_isr);
-
-  // Enable falling-edge interrupts
-  gpio_set_irq_enabled(GPIO_LSW, GPIO_IRQ_EDGE_FALL, true);
+  // Enable falling-edge interrupts. The first call registers gpio_callback
+  // (one callback per core for all pins) and enables IO_IRQ_BANK0.
+  gpio_set_irq_enabled_with_callback(GPIO_LSW, GPIO_IRQ_EDGE_FALL, true,
+                                     gpio_callback);
   gpio_set_irq_enabled(GPIO_LA, GPIO_IRQ_EDGE_FALL, true);
   gpio_set_irq_enabled(GPIO_RA, GPIO_IRQ_EDGE_FALL, true);
   gpio_set_irq_enabled(GPIO_RSW, GPIO_IRQ_EDGE_FALL, true);
-
-  // Enable shared GPIO interrupt
-  irq_set_enabled(IO_IRQ_BANK0, true);
 }
 
 float read_joystick(uint channel) {
@@ -364,10 +367,42 @@ float read_joystick(uint channel) {
     val = -val;
   }
   if (fabsf(val) < JOYSTICK_DEADZONE) {
-      return 0.0f;
+    return 0.0f;
   }
 
   return val;
+}
+
+void send_udp_message(const ip_addr_t *ip_addr, u16_t port, const void *data,
+                      u16_t len) {
+  // ---- lwIP work only between begin/end ----
+  err_t er = ERR_MEM;
+  cyw43_arch_lwip_begin();
+
+  // Allocate a PBUF
+  struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, len, PBUF_RAM);
+  if (p != NULL) {
+    // Pointer to the payload of the pbuf
+    char *req = (char *)p->payload;
+
+    // Fill the pbuf
+    memcpy(req, data, len);
+
+    // Send the UDP packet
+    er = udp_sendto(udp_rx_pcb, p, ip_addr, port);
+
+    // Free the PBUF
+    pbuf_free(p);
+  }
+
+  cyw43_arch_lwip_end();
+  // ---- lock released ----
+
+  // Report problems after releasing the lock
+  if (p == NULL)
+    printf("out of lwIP memory, skipping this send\n");
+  else if (er != ERR_OK)
+    printf("Failed to send UDP packet! error=%d\n", er);
 }
 
 bool seen_worker(ip_addr_t ip_addr) {
@@ -375,7 +410,7 @@ bool seen_worker(ip_addr_t ip_addr) {
   // already seen
   if (ip_addr_eq(&ip_addr, netif_ip_addr4(netif_default)))
     return true;
-  for (int i = 0; i < MAX_WORKERS; i++) {
+  for (int i = 0; i < tot_workers; i++) {
     if (ip_addr_eq(&ip_addr, &seen_ip_addrs[i])) {
       return true;
     }
@@ -383,91 +418,26 @@ bool seen_worker(ip_addr_t ip_addr) {
   return false;
 }
 
-void broadcast_ready() {
-  // create message
-  char buf[10];
-  snprintf(buf, 10, "READY");
-
-  // ---- lwIP work only between begin/end ----
-  err_t er = ERR_MEM;
-  cyw43_arch_lwip_begin();
-
-  // Allocate a PBUF
-  struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, 10, PBUF_RAM);
-  if (p != NULL) {
-    // Pointer to the payload of the pbuf
-    char *req = (char *)p->payload;
-
-    // Fill the pbuf
-    memcpy(req, buf, 10);
-
-    // Send the UDP packet
-    er = udp_sendto(udp_rx_pcb, p, IP_ADDR_BROADCAST, UDP_PORT);
-
-    // Free the PBUF
-    pbuf_free(p);
-  }
-
-  cyw43_arch_lwip_end();
-  // ---- lock released ----
-
-  // Report problems after releasing the lock
-  if (p == NULL)
-    printf("out of lwIP memory, skipping this send\n");
-  else if (er != ERR_OK)
-    printf("Failed to send UDP packet! error=%d\n", er);
-}
-
-void ack_worker(ip_addr_t ip_addr) {
-
-  // create message
-  char buf[10];
-  snprintf(buf, 10, "ACK");
-
-  // ---- lwIP work only between begin/end ----
-  err_t er = ERR_MEM;
-  cyw43_arch_lwip_begin();
-
-  // Allocate a PBUF
-  struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, 10, PBUF_RAM);
-  if (p != NULL) {
-    // Pointer to the payload of the pbuf
-    char *req = (char *)p->payload;
-
-    // Fill the pbuf
-    memcpy(req, buf, 10);
-
-    // Send the UDP packet
-    er = udp_sendto(udp_rx_pcb, p, &ip_addr, UDP_PORT);
-
-    // Free the PBUF
-    pbuf_free(p);
-  }
-
-  cyw43_arch_lwip_end();
-  // ---- lock released ----
-
-  // Report problems after releasing the lock
-  if (p == NULL)
-    printf("out of lwIP memory, skipping this send\n");
-  else if (er != ERR_OK)
-    printf("Failed to send UDP packet! error=%d\n", er);
-}
-
 // broadcast ready signal to all workers and initialize based on responses (for
 // 5 seconds only)
-// TODO: WRITE ONE SEND HELPER, CODE REUSE
 void get_workers_automatically() {
   int32_t start = time_us_32();
+  int32_t last_broadcast = start - TIME_500MS_US;
 
   while ((uint32_t)(time_us_32() - start) < TIME_5S_US) {
-    broadcast_ready();
+
+    if ((uint32_t)(time_us_32() - last_broadcast) > TIME_500MS_US) {
+      send_udp_message(IP_ADDR_BROADCAST, UDP_PORT, "READY", 5);
+      last_broadcast = time_us_32();
+    }
+
     udp_msg_t msg;
     if (queue_try_remove(&rx_queue, &msg)) {
-      if (!seen_worker(msg.from) && tot_workers < MAX_WORKERS) {
+      // not seen this IP and received ACK signal
+      if (!seen_worker(msg.from) && tot_workers < MAX_WORKERS &&
+          strcmp(msg.data, "ACK") == 0) {
         seen_ip_addrs[tot_workers] = msg.from;
         active_workers[tot_workers] = true;
-        ack_worker(msg.from);
         tot_workers++;
       }
     } else {
@@ -490,10 +460,7 @@ static PT_THREAD(protothread_receive(struct pt *pt)) {
     PT_YIELD_UNTIL(pt, queue_try_remove(&rx_queue, &msg));
 
     // Print received message
-    printf("From %s:%u -- %s\n",
-            ipaddr_ntoa(&msg.from),
-            msg.port,
-            msg.data);
+    printf("From %s:%u -- %s\n", ipaddr_ntoa(&msg.from), msg.port, msg.data);
   }
 
   // End thread
@@ -501,60 +468,54 @@ static PT_THREAD(protothread_receive(struct pt *pt)) {
 }
 
 static PT_THREAD(protothread_state(struct pt *pt)) {
-    PT_BEGIN(pt);
+  PT_BEGIN(pt);
 
-    PT_INTERVAL_INIT();
+  PT_INTERVAL_INIT();
 
-    float x_mov;
-    float y_mov;
-    float rot_mov;
-    static int count = 0;
-    global_state.camera_loc = ((Point3){0.0f, 0.0f, 0.0f});
-    global_state.pitch = 0;
-    global_state.yaw = 0;
+  float x_mov;
+  float y_mov;
+  float rot_mov;
+  static int count = 0;
+  global_state.camera_loc = ((Point3){0.0f, 0.0f, 0.0f});
+  global_state.pitch = 0;
+  global_state.yaw = 0;
 
-    while (1) {
+  while (1) {
 
-      adc_select_input(ADC_MUX_RX);
-      x_mov = read_joystick(ADC_MUX_RX);
-      global_state.camera_loc.x += x_mov * MOVEMENT_SPEED * STATE_DT;
+    adc_select_input(ADC_MUX_RX);
+    x_mov = read_joystick(ADC_MUX_RX);
+    global_state.camera_loc.x += x_mov * MOVEMENT_SPEED * STATE_DT;
 
-      adc_select_input(ADC_MUX_RY);
-      y_mov = read_joystick(ADC_MUX_RY);
-      global_state.camera_loc.y += y_mov * MOVEMENT_SPEED * STATE_DT;
+    adc_select_input(ADC_MUX_RY);
+    y_mov = read_joystick(ADC_MUX_RY);
+    global_state.camera_loc.y += y_mov * MOVEMENT_SPEED * STATE_DT;
 
-      adc_select_input(ADC_MUX_LY);
-      rot_mov = read_joystick(ADC_MUX_LY);
-      if (target_yaw) {
-        global_state.yaw += rot_mov * ROTATION_SPEED * STATE_DT;
-      }
-      else {
-        global_state.pitch += rot_mov * ROTATION_SPEED * STATE_DT;
-      }
-
-      if (count == 20) {
-    printf("Camera: (%.2f, %.2f, %.2f), "
-           "Yaw: %.2f, Pitch: %.2f, "
-           "Mode: %s, "
-           "L Encoder: %ld, R Encoder: %ld\n",
-           global_state.camera_loc.x,
-           global_state.camera_loc.y,
-           global_state.camera_loc.z,
-           global_state.yaw,
-           global_state.pitch,
-           target_yaw ? "YAW" : "PITCH",
-           (long)left_encoder_count,
-           (long)right_encoder_count);
-        count = 0;
-      }
-      else {
-        count++;
-      }
-      
-      PT_YIELD_INTERVAL(STATE_UPDATE_US);
+    adc_select_input(ADC_MUX_LY);
+    rot_mov = read_joystick(ADC_MUX_LY);
+    if (target_yaw) {
+      global_state.yaw += rot_mov * ROTATION_SPEED * STATE_DT;
+    } else {
+      global_state.pitch += rot_mov * ROTATION_SPEED * STATE_DT;
     }
 
-    PT_END(pt);
+    if (count == 20) {
+      printf("Camera: (%.2f, %.2f, %.2f), "
+             "Yaw: %.2f, Pitch: %.2f, "
+             "Mode: %s, "
+             "L Encoder: %ld, R Encoder: %ld\n",
+             global_state.camera_loc.x, global_state.camera_loc.y,
+             global_state.camera_loc.z, global_state.yaw, global_state.pitch,
+             target_yaw ? "YAW" : "PITCH", (long)left_encoder_count,
+             (long)right_encoder_count);
+      count = 0;
+    } else {
+      count++;
+    }
+
+    PT_YIELD_INTERVAL(STATE_UPDATE_US);
+  }
+
+  PT_END(pt);
 }
 
 // -------------------------------------------------------------
@@ -579,9 +540,9 @@ int main() {
   stdio_init_all();
 
   // Connect to WiFi
-  // if (connectWifi(WIFI_SSID, WIFI_PASSWORD, auth)) {
-  //   printf("Failed connection.\n");
-  // }
+  if (connectWifi(WIFI_SSID, WIFI_PASSWORD, auth)) {
+    printf("Failed connection.\n");
+  }
 
   // Initialize DVI
   DVIinit();
@@ -599,14 +560,25 @@ int main() {
   // Initialize semaphore
   sem_init(&new_message, 0, 1);
   queue_init(&rx_queue, sizeof(udp_msg_t),
-             8); // for processing startup messages
+             16); // for processing startup messages
 
   // UDP receive ISR init (locks lwIP internally)
-  // udpecho_raw_init();
+  udpecho_raw_init();
+
+  // automatically discover workers
+  get_workers_automatically();
+
+  // Confirm number of workers
+  printf("==========HOST=========\n");
+  printf("Total Workers: %d\n", tot_workers);
+  for (int i = 0; i < tot_workers; i++) {
+    printf("Found worker with IP Addr: %s\n", ipaddr_ntoa(&seen_ip_addrs[i]));
+  }
+  printf("=======================\n");
 
   // add threads
   pt_add_thread(protothread_receive);
-  pt_add_thread(protothread_state);
+  // pt_add_thread(protothread_state);
 
   // start scheduler
   pt_schedule_start;

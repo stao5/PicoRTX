@@ -5,7 +5,7 @@
 
 // Wifi information
 #define WIFI_SSID "Sean Tao\xE2\x80\x99s iPhone"
-#define WIFI_PASSWORD ""
+#define WIFI_PASSWORD "password"
 #define TIMEOUT_30S_MS 30000
 
 uint32_t auth = CYW43_AUTH_WPA2_AES_PSK;
