@@ -95,7 +95,7 @@
 #define PIXEL_BYTES 4
 #define ROW_BYTES (RENDER_WIDTH * PIXEL_BYTES)
 
-#define RENDER_HEADER_BYTES 1
+#define RENDER_HEADER_BYTES 2
 #define RENDER_DATA_BYTES ROW_BYTES
 #define RENDER_PACKET_BYTES (RENDER_HEADER_BYTES + RENDER_DATA_BYTES)
 #define PACKETS_PER_FRAME RENDER_HEIGHT
@@ -202,6 +202,9 @@ static uint16_t packets_received = 0;
 static uint32_t frame_start_time = 0;
 static uint32_t frame_end_time = 0;
 
+// Frame ID tracking
+uint8_t frame_id = 0;
+
 // Track which rows have been received
 static bool row_received[RENDER_HEIGHT] = {0};
 
@@ -248,6 +251,16 @@ static void process_render_packet(struct pbuf *p) {
   // Validate row number
   if (row >= RENDER_HEIGHT)
     return;
+
+  // Extract frame ID
+  uint8_t received_frame_id;
+
+  if (pbuf_copy_partial(p, &received_frame_id, 1, 1) != 1)
+    return;
+
+  // Reject packets from incorrect frames
+  if (received_frame_id != frame_id)
+      return;
 
   // Ignore duplicate rows
   if (row_received[row])
@@ -506,6 +519,9 @@ float read_joystick(uint channel) {
 static void start_new_frame(void) {
 
   cyw43_arch_lwip_begin();
+
+  // Increment frame ID
+  frame_id++;
 
   // Reset received packet counter
   packets_received = 0;
