@@ -6,5 +6,7 @@
 //
 // This example uses a common include to avoid repetition
 #include "lwipopts_examples_common.h"
+#define MEM_SIZE                                                               \
+  16000 // suggested by claude so that we can have more in flight rows waiting
 
 #endif
