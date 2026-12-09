@@ -174,7 +174,8 @@ typedef struct {
 
 // packets to pico for data
 typedef struct __attribute__((packed)) {
-  uint8_t type; // type = 1, active job
+  uint8_t frame_id; // what frame is it rendering
+  uint8_t type;     // type = 1, active job
   uint8_t start;
   uint8_t stride;
   float x, y, z;    // camera position
@@ -691,7 +692,8 @@ static PT_THREAD(protothread_frame(struct pt *pt)) {
     start_new_frame();
 
     for (int i = 0; i < tot_workers; i++) {
-      frame_msg_t m = {TYPE_JOB,
+      frame_msg_t m = {frame_id,
+                       TYPE_JOB,
                        i,
                        tot_workers,
                        global_state.camera_loc.x,
