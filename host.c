@@ -151,6 +151,13 @@ typedef struct {
   float pitch;
 } syst_state_t;
 
+// Packet format
+typedef struct {
+   int start;
+   int stride;
+   system_state_t state;   
+} render_packet_t;
+
 // State calculation globals
 static volatile int32_t left_encoder_count = 0;
 static volatile int32_t right_encoder_count = 0;
