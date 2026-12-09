@@ -168,10 +168,12 @@ typedef struct {
 
 // packets to Picos
 typedef struct __attribute__((packed)) {
-  uint8_t type; // MSG_FRAME
-  uint8_t frame_id;
-  float x, y, z; // camera position
-  float yaw, pitch;
+  uint8_t type; // type = 1, active job
+  uint8_t start;
+  uint8_t stride;
+  float x, y, z;    // camera position
+  float yaw, pitch; // rotation
+  float ambient_light;
 } frame_msg_t;
 
 // State calculation globals
@@ -554,6 +556,7 @@ static PT_THREAD(protothread_frame(struct pt *pt)) {
   while (1) {
     // wait for start of frame for semaphorer
     PT_SEM_SDK_WAIT(pt, &new_frame);
+    // start_frame()
 
   } // END WHILE(1)
 
