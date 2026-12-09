@@ -243,25 +243,25 @@ static void process_render_packet(struct pbuf *p) {
   if (p->tot_len != RENDER_PACKET_BYTES)
     return;
 
-  // Extract the row number
+  // Extract frame ID
+  uint8_t received_frame_id;
+
+  if (pbuf_copy_partial(p, &received_frame_id, 1, 0) != 1)
+    return;
+
+  // Reject packets from incorrect frames
+  if (received_frame_id != frame_id)
+    return;
+
+  // Extract row number
   uint8_t row;
 
-  if (pbuf_copy_partial(p, &row, 1, 0) != 1)
+  if (pbuf_copy_partial(p, &row, 1, 1) != 1)
     return;
 
   // Validate row number
   if (row >= RENDER_HEIGHT)
     return;
-
-  // Extract frame ID
-  uint8_t received_frame_id;
-
-  if (pbuf_copy_partial(p, &received_frame_id, 1, 1) != 1)
-    return;
-
-  // Reject packets from incorrect frames
-  if (received_frame_id != frame_id)
-      return;
 
   // Ignore duplicate rows
   if (row_received[row])
