@@ -653,9 +653,10 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
 
     // Check for timeout of the frame
     cyw43_arch_lwip_begin();
-      if (frame_in_progress && time_us_32() - frame_start_time >= FRAME_TIMEOUT_US) {
-        finish_frame_locked();
-      }
+    if (frame_in_progress &&
+        time_us_32() - frame_start_time >= FRAME_TIMEOUT_US) {
+      finish_frame_locked();
+    }
     cyw43_arch_lwip_end();
 
     PT_YIELD_INTERVAL(STATE_UPDATE_US);
@@ -753,7 +754,6 @@ int main() {
   printf("=======================\n");
 
   // add threads
-  pt_add_thread(protothread_receive);
   pt_add_thread(protothread_state);
   pt_add_thread(protothread_frame);
 
