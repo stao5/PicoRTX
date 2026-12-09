@@ -135,9 +135,6 @@
 // Protocol control block for UDP receive connection
 static struct udp_pcb *udp_rx_pcb;
 
-// Buffer in which to copy received messages
-char received_data[BEACON_MSG_LEN_MAX];
-
 // Semaphore for signaling a new received message
 semaphore_t new_frame;
 
@@ -605,23 +602,6 @@ void get_workers_automatically() {
 //                          Protothreads
 // -------------------------------------------------------------
 
-static PT_THREAD(protothread_receive(struct pt *pt)) {
-  // Begin thread
-  PT_BEGIN(pt);
-
-  while (1) {
-    // Wait on a semaphore
-    udp_msg_t msg;
-    PT_YIELD_UNTIL(pt, queue_try_remove(&rx_queue, &msg));
-
-    // Print received message
-    printf("From %s:%u -- %s\n", ipaddr_ntoa(&msg.from), msg.port, msg.data);
-  }
-
-  // End thread
-  PT_END(pt);
-}
-
 static PT_THREAD(protothread_state(struct pt *pt)) {
   PT_BEGIN(pt);
 
@@ -670,6 +650,13 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
     // } else {
     //   count++;
     // }
+
+    // Check for timeout of the frame
+    cyw43_arch_lwip_begin();
+      if (frame_in_progress && time_us_32() - frame_start_time >= FRAME_TIMEOUT_US) {
+        finish_frame_locked();
+      }
+    cyw43_arch_lwip_end();
 
     PT_YIELD_INTERVAL(STATE_UPDATE_US);
   }
@@ -753,6 +740,9 @@ int main() {
 
   // automatically discover workers
   get_workers_automatically();
+
+  // Release any additional queue memory
+  queue_free(&rx_queue);
 
   // Confirm number of workers
   printf("==========HOST=========\n");
