@@ -22,8 +22,11 @@
 #include "WiFi/connect.h"
 
 // Include hardware libraries
+#include "hardware/adc.h"
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
+#include "hardware/gpio.h"
+#include "hardware/irq.h"
 #include "hardware/pio.h"
 #include "hardware/sync.h"
 #include "hardware/vreg.h"
@@ -53,6 +56,16 @@
 #define TIME_5S_US 5000000
 #define MAX_WORKERS 4
 
+#define STATE_UPDATE_US 10000
+#define STATE_DT (STATE_UPDATE_US / 1000000.0f)
+
+#define MOVEMENT_SPEED 1.0f
+#define ROTATION_SPEED 1.5f
+
+#define JOYSTICK_DEADZONE 0.05f
+#define DEBOUNCE_US 50000
+#define DEBOUNCE_SW_US 500000
+
 // =============
 // WIFI Macros
 // =============
@@ -64,6 +77,23 @@
 
 // Maximum length of our message
 #define BEACON_MSG_LEN_MAX 127
+
+// ADC setup
+#define ADC_PIN0 26
+#define ADC_PIN1 27
+#define ADC_PIN2 28
+
+#define ADC_MUX_RX 0
+#define ADC_MUX_RY 1
+#define ADC_MUX_LY 2
+
+// GPIOs
+#define GPIO_LSW   5
+#define GPIO_LB   6
+#define GPIO_LA   7
+#define GPIO_RB 20
+#define GPIO_RA 21
+#define GPIO_RSW 22
 
 // -------------------------------------------------------------
 //                           Globals
@@ -96,6 +126,30 @@ queue_t rx_queue; // in main: queue_init(&rx_queue, sizeof(udp_msg_t), 8);
 ip_addr_t seen_ip_addrs[MAX_WORKERS];
 bool active_workers[MAX_WORKERS];
 char tot_workers = 0;
+
+// =====================
+// RTX and state globals
+// =====================
+
+// Point type
+typedef struct Point3_t {
+  float x;
+  float y;
+  float z;
+} Point3;
+
+// System state struct
+typedef struct {
+    Point3 camera_loc;
+    float yaw;
+    float pitch;
+} syst_state_t;
+
+// State calculation globals
+static volatile int32_t left_encoder_count = 0;
+static volatile int32_t right_encoder_count = 0;
+static volatile bool target_yaw = true;
+static syst_state_t global_state;
 
 // -------------------------------------------------------------
 //                       ISRs and Callbacks
@@ -167,9 +221,154 @@ void udpecho_raw_init(void) {
     printf("bind error\n");
 }
 
+// GPIO ISRs
+static void gpio_lsw_isr(void) {
+    static uint32_t last_time = 0;
+
+    if (gpio_get_irq_event_mask(GPIO_LSW) & GPIO_IRQ_EDGE_FALL) {
+        gpio_acknowledge_irq(GPIO_LSW, GPIO_IRQ_EDGE_FALL);
+
+        uint32_t now = time_us_32();
+
+        if (now - last_time < DEBOUNCE_SW_US)
+            return;
+
+        last_time = now;
+
+        // Toggle rotation target
+        target_yaw = !target_yaw;
+    }
+}
+
+static void gpio_la_isr(void) {
+    static uint32_t last_time = 0;
+
+    if (gpio_get_irq_event_mask(GPIO_LA) & GPIO_IRQ_EDGE_FALL) {
+        gpio_acknowledge_irq(GPIO_LA, GPIO_IRQ_EDGE_FALL);
+
+        uint32_t now = time_us_32();
+
+        if (now - last_time < DEBOUNCE_US)
+            return;
+
+        last_time = now;
+
+        // Left encoder rotation
+        if (gpio_get(GPIO_LB)) {
+            left_encoder_count++;
+        }
+        else {
+            left_encoder_count--;
+        }
+    }
+}
+
+static void gpio_ra_isr(void) {
+    static uint32_t last_time = 0;
+
+    if (gpio_get_irq_event_mask(GPIO_RA) & GPIO_IRQ_EDGE_FALL) {
+        gpio_acknowledge_irq(GPIO_RA, GPIO_IRQ_EDGE_FALL);
+
+        uint32_t now = time_us_32();
+
+        if (now - last_time < DEBOUNCE_US)
+            return;
+
+        last_time = now;
+
+        // Right encoder rotation
+        if (gpio_get(GPIO_RB)) {
+            right_encoder_count++;
+        }
+        else {
+            right_encoder_count--;
+        }
+    }
+}
+
+static void gpio_rsw_isr(void) {
+    static uint32_t last_time = 0;
+
+    if (gpio_get_irq_event_mask(GPIO_RSW) & GPIO_IRQ_EDGE_FALL) {
+        gpio_acknowledge_irq(GPIO_RSW, GPIO_IRQ_EDGE_FALL);
+
+        uint32_t now = time_us_32();
+
+        if (now - last_time < DEBOUNCE_SW_US)
+            return;
+
+        last_time = now;
+
+        // Right switch pressed
+    }
+}
+
 // -------------------------------------------------------------
 //                          Helper Fcns
 // -------------------------------------------------------------
+
+void adc_setup() {
+  adc_init();
+  adc_gpio_init(ADC_PIN0);
+  adc_gpio_init(ADC_PIN1);
+  adc_gpio_init(ADC_PIN2);
+}
+
+void gpio_setup(void) {
+
+  // Initialize GPIOs
+  gpio_init(GPIO_LSW);
+  gpio_init(GPIO_LB);
+  gpio_init(GPIO_LA);
+  gpio_init(GPIO_RB);
+  gpio_init(GPIO_RA);
+  gpio_init(GPIO_RSW);
+
+  // Configure as inputs
+  gpio_set_dir(GPIO_LSW, GPIO_IN);
+  gpio_set_dir(GPIO_LB, GPIO_IN);
+  gpio_set_dir(GPIO_LA, GPIO_IN);
+  gpio_set_dir(GPIO_RB, GPIO_IN);
+  gpio_set_dir(GPIO_RA, GPIO_IN);
+  gpio_set_dir(GPIO_RSW, GPIO_IN);
+
+  // Enable internal pull-up resistors
+  gpio_pull_up(GPIO_LSW);
+  gpio_pull_up(GPIO_LB);
+  gpio_pull_up(GPIO_LA);
+  gpio_pull_up(GPIO_RB);
+  gpio_pull_up(GPIO_RA);
+  gpio_pull_up(GPIO_RSW);
+
+  // Register interrupt handlers
+  gpio_add_raw_irq_handler(GPIO_LSW, gpio_lsw_isr);
+  gpio_add_raw_irq_handler(GPIO_LA, gpio_la_isr);
+  gpio_add_raw_irq_handler(GPIO_RA, gpio_ra_isr);
+  gpio_add_raw_irq_handler(GPIO_RSW, gpio_rsw_isr);
+
+  // Enable falling-edge interrupts
+  gpio_set_irq_enabled(GPIO_LSW, GPIO_IRQ_EDGE_FALL, true);
+  gpio_set_irq_enabled(GPIO_LA, GPIO_IRQ_EDGE_FALL, true);
+  gpio_set_irq_enabled(GPIO_RA, GPIO_IRQ_EDGE_FALL, true);
+  gpio_set_irq_enabled(GPIO_RSW, GPIO_IRQ_EDGE_FALL, true);
+
+  // Enable shared GPIO interrupt
+  irq_set_enabled(IO_IRQ_BANK0, true);
+}
+
+float read_joystick(uint channel) {
+  adc_select_input(channel);
+
+  float val = (adc_read() - 2048.0f) / -2048.0f;
+  if (channel == ADC_MUX_RX) {
+    val = -val;
+  }
+  if (fabsf(val) < JOYSTICK_DEADZONE) {
+      return 0.0f;
+  }
+
+  return val;
+}
 
 bool seen_worker(ip_addr_t ip_addr) {
   // my own broadcast can come back from the access point: treat myself as
@@ -291,11 +490,71 @@ static PT_THREAD(protothread_receive(struct pt *pt)) {
     PT_YIELD_UNTIL(pt, queue_try_remove(&rx_queue, &msg));
 
     // Print received message
-    printf("%s\n", received_data);
+    printf("From %s:%u -- %s\n",
+            ipaddr_ntoa(&msg.from),
+            msg.port,
+            msg.data);
   }
 
   // End thread
   PT_END(pt);
+}
+
+static PT_THREAD(protothread_state(struct pt *pt)) {
+    PT_BEGIN(pt);
+
+    PT_INTERVAL_INIT();
+
+    float x_mov;
+    float y_mov;
+    float rot_mov;
+    static int count = 0;
+    global_state.camera_loc = ((Point3){0.0f, 0.0f, 0.0f});
+    global_state.pitch = 0;
+    global_state.yaw = 0;
+
+    while (1) {
+
+      adc_select_input(ADC_MUX_RX);
+      x_mov = read_joystick(ADC_MUX_RX);
+      global_state.camera_loc.x += x_mov * MOVEMENT_SPEED * STATE_DT;
+
+      adc_select_input(ADC_MUX_RY);
+      y_mov = read_joystick(ADC_MUX_RY);
+      global_state.camera_loc.y += y_mov * MOVEMENT_SPEED * STATE_DT;
+
+      adc_select_input(ADC_MUX_LY);
+      rot_mov = read_joystick(ADC_MUX_LY);
+      if (target_yaw) {
+        global_state.yaw += rot_mov * ROTATION_SPEED * STATE_DT;
+      }
+      else {
+        global_state.pitch += rot_mov * ROTATION_SPEED * STATE_DT;
+      }
+
+      if (count == 20) {
+    printf("Camera: (%.2f, %.2f, %.2f), "
+           "Yaw: %.2f, Pitch: %.2f, "
+           "Mode: %s, "
+           "L Encoder: %ld, R Encoder: %ld\n",
+           global_state.camera_loc.x,
+           global_state.camera_loc.y,
+           global_state.camera_loc.z,
+           global_state.yaw,
+           global_state.pitch,
+           target_yaw ? "YAW" : "PITCH",
+           (long)left_encoder_count,
+           (long)right_encoder_count);
+        count = 0;
+      }
+      else {
+        count++;
+      }
+      
+      PT_YIELD_INTERVAL(STATE_UPDATE_US);
+    }
+
+    PT_END(pt);
 }
 
 // -------------------------------------------------------------
@@ -320,12 +579,18 @@ int main() {
   stdio_init_all();
 
   // Connect to WiFi
-  if (connectWifi(WIFI_SSID, WIFI_PASSWORD, auth)) {
-    printf("Failed connection.\n");
-  }
+  // if (connectWifi(WIFI_SSID, WIFI_PASSWORD, auth)) {
+  //   printf("Failed connection.\n");
+  // }
 
   // Initialize DVI
   DVIinit();
+
+  // Initialize ADC
+  adc_setup();
+
+  // Initialize GPIOs and interrupts
+  gpio_setup();
 
   //   // Initialize second core
   //   multicore_reset_core1();
@@ -337,10 +602,11 @@ int main() {
              8); // for processing startup messages
 
   // UDP receive ISR init (locks lwIP internally)
-  udpecho_raw_init();
+  // udpecho_raw_init();
 
   // add threads
   pt_add_thread(protothread_receive);
+  pt_add_thread(protothread_state);
 
   // start scheduler
   pt_schedule_start;
