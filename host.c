@@ -28,6 +28,7 @@
 #include "hardware/gpio.h"
 #include "hardware/irq.h"
 #include "hardware/pio.h"
+#include "pico/sem.h"
 #include "hardware/sync.h"
 #include "hardware/vreg.h"
 
@@ -79,6 +80,20 @@
 
 // Maximum length of our message
 #define BEACON_MSG_LEN_MAX 127
+
+#define RENDER_WIDTH 320
+#define RENDER_HEIGHT 240
+
+#define PIXEL_BYTES 4
+#define ROW_BYTES (RENDER_WIDTH * PIXEL_BYTES)
+
+#define RENDER_HEADER_BYTES 1
+#define RENDER_DATA_BYTES ROW_BYTES
+#define RENDER_PACKET_BYTES (RENDER_HEADER_BYTES + RENDER_DATA_BYTES)
+#define PACKETS_PER_FRAME RENDER_HEIGHT
+
+#define FRAME_TIMEOUT_US 500000
+#define TIMEOUT_CHECK_US 1000
 
 // =============
 // HW Macros
@@ -155,7 +170,7 @@ typedef struct {
 typedef struct {
    int start;
    int stride;
-   system_state_t state;   
+   syst_state_t state;   
 } render_packet_t;
 
 // State calculation globals
@@ -164,44 +179,146 @@ static volatile int32_t right_encoder_count = 0;
 static volatile bool target_yaw = true;
 static syst_state_t global_state;
 
+// Frame management global variables
+// Worker discovery status
+static bool discovering_workers = true;
+
+// Frame status
+static bool frame_in_progress = false;
+
+// Number of unique rows received
+static uint16_t packets_received = 0;
+
+// Frame timing
+static uint32_t frame_start_time = 0;
+static uint32_t frame_end_time = 0;
+
+// Track which rows have been received
+static bool row_received[RENDER_HEIGHT] = {0};
+
 // -------------------------------------------------------------
 //                       ISRs and Callbacks
 // -------------------------------------------------------------
 
+static void finish_frame_locked(void) {
+
+    // Prevent finishing the same frame twice
+    if (!frame_in_progress)
+        return;
+
+    frame_in_progress = false;
+
+    frame_end_time = time_us_32();
+
+    // Signal that another frame can begin
+    sem_release(&new_frame);
+}
+
+static void process_render_packet(struct pbuf *p) {
+
+  // Ignore packets outside of an active frame
+  if (!frame_in_progress)
+      return;
+
+  // Check if the frame has timed out
+  if (time_us_32() - frame_start_time >= FRAME_TIMEOUT_US) {
+      finish_frame_locked();
+      return;
+  }
+
+  // Validate packet length
+  if (p->tot_len != RENDER_PACKET_BYTES)
+      return;
+
+  // Extract the row number
+  uint8_t row;
+
+  if (pbuf_copy_partial(p, &row, 1, 0) != 1)
+    return;
+
+  // Validate row number
+  if (row >= RENDER_HEIGHT)
+    return;
+
+  // Ignore duplicate rows
+  if (row_received[row])
+    return;
+
+  // Copy the pixel data directly into the framebuffer
+  uint16_t copied = pbuf_copy_partial(
+    p,
+    &framebuf[row * FB_W],
+    ROW_BYTES,
+    RENDER_HEADER_BYTES
+  );
+
+  // Verify successful copy
+  if (copied != ROW_BYTES)
+      return;
+
+  // Record received row
+  row_received[row] = true;
+
+  packets_received++;
+
+  // Check for complete frame
+  if (packets_received == PACKETS_PER_FRAME) {
+      finish_frame_locked();
+  }
+}
+
 // WiFi Callback if we receive a message
 // eventually need to modify between startup packets and general packets
-
 static void udpecho_raw_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p,
                              const ip_addr_t *addr, u16_t port) {
   LWIP_UNUSED_ARG(arg);
+  LWIP_UNUSED_ARG(upcb);
 
-  // Check that there's something in the pbuf
-  if (p != NULL) {
-    // Copy the contents of the payload
-    uint16_t len = p->tot_len;
+  if (p == NULL)
+    return;
 
-    // truncate to max copy length
-    if (len > BEACON_MSG_LEN_MAX - 1)
-      len = BEACON_MSG_LEN_MAX - 1;
+  if (discovering_workers) {
 
-    // copy only our accepted max length
+    // =========================
+    // Worker discovery
+    // =========================
 
     udp_msg_t msg;
+
+    uint16_t len = p->tot_len;
+
+    if (len > BEACON_MSG_LEN_MAX - 1)
+        len = BEACON_MSG_LEN_MAX - 1;
 
     msg.len = len;
 
     pbuf_copy_partial(p, msg.data, len, 0);
-    msg.data[len] = '\0'; // so printf("%s") stops here
 
+    msg.data[len] = '\0';
     msg.from = *addr;
     msg.port = port;
 
-    // enqueue received message
     queue_try_add(&rx_queue, &msg);
 
-    pbuf_free(p); // drop the memset of the payload entirely
-  } else
-    printf("NULL pt in callback");
+  } else {
+
+    // =========================
+    // Rendering results
+    // =========================
+
+    // Confirm sender is a registered worker
+    for (int i = 0; i < tot_workers; i++) {
+
+      if (active_workers[i] &&
+        ip_addr_eq(addr, &seen_ip_addrs[i])) {
+
+        process_render_packet(p);
+        break;
+      }
+    }
+  }
+
+  pbuf_free(p);
 }
 
 // Define the recv callback
@@ -380,6 +497,25 @@ float read_joystick(uint channel) {
   return val;
 }
 
+static void start_new_frame(void) {
+
+  cyw43_arch_lwip_begin();
+
+  // Reset received packet counter
+  packets_received = 0;
+
+  // Reset row tracking
+  memset(row_received, 0, sizeof(row_received));
+
+  // Start timeout timer
+  frame_start_time = time_us_32();
+
+  // Accept incoming computation results
+  frame_in_progress = true;
+
+  cyw43_arch_lwip_end();
+}
+
 void send_udp_message(const ip_addr_t *ip_addr, u16_t port, const void *data,
                       u16_t len) {
   // ---- lwIP work only between begin/end ----
@@ -428,10 +564,10 @@ bool seen_worker(ip_addr_t ip_addr) {
 // broadcast ready signal to all workers and initialize based on responses (for
 // 5 seconds only)
 void get_workers_automatically() {
-  int32_t start = time_us_32();
-  int32_t last_broadcast = start - TIME_500MS_US;
+  uint32_t  start = time_us_32();
+  uint32_t  last_broadcast = start - TIME_500MS_US;
 
-  while ((uint32_t)(time_us_32() - start) < TIME_5S_US) {
+  while ((time_us_32() - start < TIME_5S_US) && (tot_workers < MAX_WORKERS)) {
 
     if ((uint32_t)(time_us_32() - last_broadcast) > TIME_500MS_US) {
       send_udp_message(IP_ADDR_BROADCAST, UDP_PORT, "READY", 5);
@@ -451,6 +587,9 @@ void get_workers_automatically() {
       sleep_ms(1); // nothing yet, so don't spin flat out
     }
   }
+  cyw43_arch_lwip_begin();
+  discovering_workers = false;
+  cyw43_arch_lwip_end();
 }
 
 // -------------------------------------------------------------
