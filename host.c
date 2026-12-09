@@ -61,6 +61,13 @@
 
 #define STATE_UPDATE_US 10000
 #define STATE_DT (STATE_UPDATE_US / 1000000.0f)
+#define LEFT_ENC_INC 0.01f
+
+#define DEFAULT_LIGHT 0.2f
+
+#define LEFT_ENC_UPPER (int32_t)(1.0f / LEFT_ENC_INC)
+#define LEFT_ENC_LOWER (int32_t)(0.0f / LEFT_ENC_INC)
+#define LEFT_ENC_DEFAULT (DEFAULT_LIGHT / LEFT_ENC_INC)
 
 #define MOVEMENT_SPEED 1.0f
 #define ROTATION_SPEED 1.5f
@@ -164,17 +171,26 @@ typedef struct {
   Point3 camera_loc;
   float yaw;
   float pitch;
+  float ambient_light;
 } syst_state_t;
 
 // Packet format
 typedef struct {
-   int start;
-   int stride;
-   syst_state_t state;   
+  int start;
+  int stride;
+  syst_state_t state;
 } render_packet_t;
 
+// packets to Picos
+typedef struct __attribute__((packed)) {
+  uint8_t type; // MSG_FRAME
+  uint8_t frame_id;
+  float x, y, z; // camera position
+  float yaw, pitch;
+} frame_msg_t;
+
 // State calculation globals
-static volatile int32_t left_encoder_count = 0;
+static volatile int32_t left_encoder_count = LEFT_ENC_DEFAULT;
 static volatile int32_t right_encoder_count = 0;
 static volatile bool target_yaw = true;
 static syst_state_t global_state;
@@ -378,9 +394,11 @@ static void gpio_la_isr(void) {
 
   // Left encoder rotation
   if (gpio_get(GPIO_LB)) {
-    left_encoder_count++;
+    if (left_encoder_count < LEFT_ENC_UPPER)
+      left_encoder_count++;
   } else {
-    left_encoder_count--;
+    if (left_encoder_count > LEFT_ENC_LOWER)
+      left_encoder_count--;
   }
 }
 
@@ -622,9 +640,11 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
   float y_mov;
   float rot_mov;
   static int count = 0;
+
   global_state.camera_loc = ((Point3){0.0f, 0.0f, 0.0f});
-  global_state.pitch = 0;
-  global_state.yaw = 0;
+  global_state.pitch = 0.0f;
+  global_state.yaw = 0.0f;
+  global_state.ambient_light = 0.2f;
 
   while (1) {
 
@@ -643,6 +663,8 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
     } else {
       global_state.pitch += rot_mov * ROTATION_SPEED * STATE_DT;
     }
+
+    global_state.ambient_light = left_encoder_count * 0.01;
 
     // if (count == 20) {
     //   printf("Camera: (%.2f, %.2f, %.2f), "
