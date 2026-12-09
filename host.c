@@ -116,7 +116,7 @@ static struct udp_pcb *udp_rx_pcb;
 char received_data[BEACON_MSG_LEN_MAX];
 
 // Semaphore for signaling a new received message
-semaphore_t new_message;
+semaphore_t new_frame;
 
 // received udp message type
 typedef struct {
@@ -498,22 +498,35 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
       global_state.pitch += rot_mov * ROTATION_SPEED * STATE_DT;
     }
 
-    if (count == 20) {
-      printf("Camera: (%.2f, %.2f, %.2f), "
-             "Yaw: %.2f, Pitch: %.2f, "
-             "Mode: %s, "
-             "L Encoder: %ld, R Encoder: %ld\n",
-             global_state.camera_loc.x, global_state.camera_loc.y,
-             global_state.camera_loc.z, global_state.yaw, global_state.pitch,
-             target_yaw ? "YAW" : "PITCH", (long)left_encoder_count,
-             (long)right_encoder_count);
-      count = 0;
-    } else {
-      count++;
-    }
+    // if (count == 20) {
+    //   printf("Camera: (%.2f, %.2f, %.2f), "
+    //          "Yaw: %.2f, Pitch: %.2f, "
+    //          "Mode: %s, "
+    //          "L Encoder: %ld, R Encoder: %ld\n",
+    //          global_state.camera_loc.x, global_state.camera_loc.y,
+    //          global_state.camera_loc.z, global_state.yaw, global_state.pitch,
+    //          target_yaw ? "YAW" : "PITCH", (long)left_encoder_count,
+    //          (long)right_encoder_count);
+    //   count = 0;
+    // } else {
+    //   count++;
+    // }
 
     PT_YIELD_INTERVAL(STATE_UPDATE_US);
   }
+
+  PT_END(pt);
+}
+
+static PT_THREAD(protothread_frame(struct pt *pt)) {
+  // Begin thread
+  PT_BEGIN(pt);
+
+  while (1) {
+    // wait for start of frame for semaphorer
+    PT_SEM_SDK_WAIT(pt, &new_frame);
+
+  } // END WHILE(1)
 
   PT_END(pt);
 }
@@ -557,10 +570,10 @@ int main() {
   //   multicore_reset_core1();
   //   multicore_launch_core1(&core1_main);
 
-  // Initialize semaphore
-  sem_init(&new_message, 0, 1);
+  // Initialize queue and sempahore
   queue_init(&rx_queue, sizeof(udp_msg_t),
              16); // for processing startup messages
+  sem_init(&new_frame, 1, 1);
 
   // UDP receive ISR init (locks lwIP internally)
   udpecho_raw_init();
@@ -578,7 +591,8 @@ int main() {
 
   // add threads
   pt_add_thread(protothread_receive);
-  // pt_add_thread(protothread_state);
+  pt_add_thread(protothread_state);
+  pt_add_thread(protothread_frame);
 
   // start scheduler
   pt_schedule_start;
