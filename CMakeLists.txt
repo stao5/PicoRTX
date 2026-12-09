@@ -13,6 +13,7 @@ if (EXISTS ${picoVscode})
 endif()
 # ====================================================================================
 set(PICO_BOARD pico2_w CACHE STRING "Board type")
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # cmake version
 cmake_minimum_required(VERSION 3.13)
@@ -21,22 +22,35 @@ cmake_minimum_required(VERSION 3.13)
 include(pico_sdk_import.cmake)
 
 # give the project a name (anything you want)
-project(picow_udp_beacon_background C CXX ASM)
+project(host C CXX ASM)
 
 # initialize the sdk
 pico_sdk_init()
 
-add_executable(picow_udp_beacon_background)
+add_executable(host host.c)
 
-target_sources(picow_udp_beacon_background PRIVATE master_test_ip.c)
+target_include_directories(host PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_include_directories(host PRIVATE ${CMAKE_CURRENT_LIST_DIR}/WiFi)
+target_include_directories(host PRIVATE ${CMAKE_CURRENT_LIST_DIR}/DVI)
 
-target_include_directories(picow_udp_beacon_background PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}
-        )
-target_link_libraries(picow_udp_beacon_background
-        pico_cyw43_arch_lwip_threadsafe_background
-        pico_stdlib pico_bootsel_via_double_reset hardware_sync pico_sync
-        )
+# WiFi chip SPI clock = sys_clk / (div * 2); div 3 keeps it at 50 MHz with a 300 MHz CPU
+target_compile_definitions(host PRIVATE CYW43_PIO_CLOCK_DIV_INT=3)
 
-pico_add_extra_outputs(picow_udp_beacon_background)
+# must match with executable naime
+target_link_libraries(  host
+                        PRIVATE
+                        pico_stdlib
+                        pico_bootsel_via_double_reset
+                        pico_cyw43_arch_lwip_threadsafe_background
+                        pico_multicore
+                        pico_mem_ops
+                        hardware_pio
+                        hardware_dma
+                        hardware_vreg
+                        hardware_clocks
+                        hardware_adc
+                        hardware_sync
+                        )
 
+# must match with executable name
+pico_add_extra_outputs(host)
