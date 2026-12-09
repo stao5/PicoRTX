@@ -28,9 +28,9 @@
 #include "hardware/gpio.h"
 #include "hardware/irq.h"
 #include "hardware/pio.h"
-#include "pico/sem.h"
 #include "hardware/sync.h"
 #include "hardware/vreg.h"
+#include "pico/sem.h"
 
 // Include Pico libraries
 // #include "pico/multicore.h"
@@ -58,6 +58,7 @@
 #define TIME_500MS_US 500000
 
 #define MAX_WORKERS 4
+#define TYPE_JOB 1
 
 #define STATE_UPDATE_US 10000
 #define STATE_DT (STATE_UPDATE_US / 1000000.0f)
@@ -174,14 +175,7 @@ typedef struct {
   float ambient_light;
 } syst_state_t;
 
-// Packet format
-typedef struct {
-  int start;
-  int stride;
-  syst_state_t state;
-} render_packet_t;
-
-// packets to Picos
+// packets to pico for data
 typedef struct __attribute__((packed)) {
   uint8_t type; // type = 1, active job
   uint8_t start;
@@ -220,33 +214,33 @@ static bool row_received[RENDER_HEIGHT] = {0};
 
 static void finish_frame_locked(void) {
 
-    // Prevent finishing the same frame twice
-    if (!frame_in_progress)
-        return;
+  // Prevent finishing the same frame twice
+  if (!frame_in_progress)
+    return;
 
-    frame_in_progress = false;
+  frame_in_progress = false;
 
-    frame_end_time = time_us_32();
+  frame_end_time = time_us_32();
 
-    // Signal that another frame can begin
-    sem_release(&new_frame);
+  // Signal that another frame can begin
+  sem_release(&new_frame);
 }
 
 static void process_render_packet(struct pbuf *p) {
 
   // Ignore packets outside of an active frame
   if (!frame_in_progress)
-      return;
+    return;
 
   // Check if the frame has timed out
   if (time_us_32() - frame_start_time >= FRAME_TIMEOUT_US) {
-      finish_frame_locked();
-      return;
+    finish_frame_locked();
+    return;
   }
 
   // Validate packet length
   if (p->tot_len != RENDER_PACKET_BYTES)
-      return;
+    return;
 
   // Extract the row number
   uint8_t row;
@@ -263,16 +257,12 @@ static void process_render_packet(struct pbuf *p) {
     return;
 
   // Copy the pixel data directly into the framebuffer
-  uint16_t copied = pbuf_copy_partial(
-    p,
-    &framebuf[row * FB_W],
-    ROW_BYTES,
-    RENDER_HEADER_BYTES
-  );
+  uint16_t copied = pbuf_copy_partial(p, &framebuf[row * FB_W], ROW_BYTES,
+                                      RENDER_HEADER_BYTES);
 
   // Verify successful copy
   if (copied != ROW_BYTES)
-      return;
+    return;
 
   // Record received row
   row_received[row] = true;
@@ -281,7 +271,7 @@ static void process_render_packet(struct pbuf *p) {
 
   // Check for complete frame
   if (packets_received == PACKETS_PER_FRAME) {
-      finish_frame_locked();
+    finish_frame_locked();
   }
 }
 
@@ -306,7 +296,7 @@ static void udpecho_raw_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p,
     uint16_t len = p->tot_len;
 
     if (len > BEACON_MSG_LEN_MAX - 1)
-        len = BEACON_MSG_LEN_MAX - 1;
+      len = BEACON_MSG_LEN_MAX - 1;
 
     msg.len = len;
 
@@ -327,8 +317,7 @@ static void udpecho_raw_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p,
     // Confirm sender is a registered worker
     for (int i = 0; i < tot_workers; i++) {
 
-      if (active_workers[i] &&
-        ip_addr_eq(addr, &seen_ip_addrs[i])) {
+      if (active_workers[i] && ip_addr_eq(addr, &seen_ip_addrs[i])) {
 
         process_render_packet(p);
         break;
@@ -584,8 +573,8 @@ bool seen_worker(ip_addr_t ip_addr) {
 // broadcast ready signal to all workers and initialize based on responses (for
 // 5 seconds only)
 void get_workers_automatically() {
-  uint32_t  start = time_us_32();
-  uint32_t  last_broadcast = start - TIME_500MS_US;
+  uint32_t start = time_us_32();
+  uint32_t last_broadcast = start - TIME_500MS_US;
 
   while ((time_us_32() - start < TIME_5S_US) && (tot_workers < MAX_WORKERS)) {
 
@@ -695,8 +684,21 @@ static PT_THREAD(protothread_frame(struct pt *pt)) {
   while (1) {
     // wait for start of frame for semaphorer
     PT_SEM_SDK_WAIT(pt, &new_frame);
-    // start_frame()
+    start_new_frame();
 
+    for (int i = 0; i < tot_workers; i++) {
+      frame_msg_t m = {TYPE_JOB,
+                       i,
+                       tot_workers,
+                       global_state.camera_loc.x,
+                       global_state.camera_loc.y,
+                       global_state.camera_loc.z,
+                       global_state.yaw,
+                       global_state.pitch,
+                       global_state.ambient_light};
+
+      send_udp_message(seen_ip_addrs, UDP_PORT, &m, sizeof(m));
+    }
   } // END WHILE(1)
 
   PT_END(pt);
