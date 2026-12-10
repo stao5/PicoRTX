@@ -63,12 +63,23 @@
 #define STATE_UPDATE_US 10000
 #define STATE_DT (STATE_UPDATE_US / 1000000.0f)
 #define LEFT_ENC_INC 0.01f
+#define RIGHT_ENC_INC 0.01f
 
 #define DEFAULT_LIGHT 0.2f
+#define DEFAULT_REFLECT 0.3f
+#define DEFAULT_SPECULAR 1u
 
 #define LEFT_ENC_UPPER (int32_t)(1.0f / LEFT_ENC_INC)
 #define LEFT_ENC_LOWER (int32_t)(0.0f / LEFT_ENC_INC)
 #define LEFT_ENC_DEFAULT (DEFAULT_LIGHT / LEFT_ENC_INC)
+
+#define RIGHT_ENC_UPPER_SPEC 15
+#define RIGHT_ENC_LOWER_SPEC 0
+#define RIGHT_ENC_DEFAULT_SPEC 0
+
+#define RIGHT_ENC_UPPER_REF (int32_t)(1.0f / RIGHT_ENC_INC)
+#define RIGHT_ENC_LOWER_REF (int32_t)(0.0f / RIGHT_ENC_INC)
+#define RIGHT_ENC_DEFAULT_REF (DEFAULT_REFLECT / RIGHT_ENC_INC)
 
 #define MOVEMENT_SPEED 1.0f
 #define ROTATION_SPEED 1.5f
@@ -170,6 +181,8 @@ typedef struct {
   float yaw;
   float pitch;
   float ambient_light;
+  float reflect;
+  float specular;
 } syst_state_t;
 
 // packets to pico for data
@@ -181,12 +194,16 @@ typedef struct __attribute__((packed)) {
   float x, y, z;    // camera position
   float yaw, pitch; // rotation
   float ambient_light;
+  float reflect;
+  float specular;
 } frame_msg_t;
 
 // State calculation globals
 static volatile int32_t left_encoder_count = LEFT_ENC_DEFAULT;
-static volatile int32_t right_encoder_count = 0;
+static volatile int32_t right_encoder_count_ref = RIGHT_ENC_DEFAULT_REF;
+static volatile int32_t right_encoder_count_spec = RIGHT_ENC_DEFAULT_SPEC;
 static volatile bool target_yaw = true;
+static volatile bool target_ref = true;
 static syst_state_t global_state;
 
 // Frame management global variables
@@ -415,9 +432,21 @@ static void gpio_ra_isr(void) {
 
   // Right encoder rotation
   if (gpio_get(GPIO_RB)) {
-    right_encoder_count++;
+    if (target_ref) {
+      if (right_encoder_count_ref < RIGHT_ENC_UPPER_REF)
+        right_encoder_count_ref++;
+    } else {
+      if (right_encoder_count_spec < RIGHT_ENC_UPPER_SPEC)
+        right_encoder_count_spec++;
+    }
   } else {
-    right_encoder_count--;
+    if (target_ref) {
+      if (right_encoder_count_ref > RIGHT_ENC_LOWER_REF)
+        right_encoder_count_ref--;
+    } else {
+      if (right_encoder_count_spec > RIGHT_ENC_LOWER_REF)
+        right_encoder_count_spec--;
+    }
   }
 }
 
@@ -430,7 +459,8 @@ static void gpio_rsw_isr(void) {
 
   last_time = now;
 
-  // Right switch pressed
+  // Toggle rotary target
+  target_ref = !target_ref;
 }
 
 // Single callback for all our GPIO interrupts (one shared IRQ slot instead of
@@ -632,7 +662,10 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
   global_state.camera_loc = ((Point3){0.0f, 0.0f, 0.0f});
   global_state.pitch = 0.0f;
   global_state.yaw = 0.0f;
-  global_state.ambient_light = 0.2f;
+
+  global_state.ambient_light = DEFAULT_LIGHT;
+  global_state.reflect = DEFAULT_REFLECT;
+  global_state.specular = DEFAULT_SPECULAR;
 
   while (1) {
 
@@ -646,6 +679,7 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
 
     adc_select_input(ADC_MUX_LY);
     rot_mov = read_joystick(ADC_MUX_LY);
+
     if (target_yaw) {
       global_state.yaw += rot_mov * ROTATION_SPEED * STATE_DT;
     } else {
@@ -653,6 +687,12 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
     }
 
     global_state.ambient_light = left_encoder_count * LEFT_ENC_INC;
+
+    if (target_ref) {
+      global_state.reflect = right_encoder_count_ref * RIGHT_ENC_INC;
+    } else {
+      global_state.specular = 1 << right_encoder_count_spec;
+    }
 
     // Check for timeout of the frame
     cyw43_arch_lwip_begin();
@@ -687,7 +727,9 @@ static PT_THREAD(protothread_frame(struct pt *pt)) {
                        global_state.camera_loc.z,
                        global_state.yaw,
                        global_state.pitch,
-                       global_state.ambient_light};
+                       global_state.ambient_light,
+                       global_state.reflect,
+                       global_state.specular};
 
       send_udp_message(&seen_ip_addrs[i], UDP_PORT, &m, sizeof(m));
     }
