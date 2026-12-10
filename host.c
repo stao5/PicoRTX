@@ -33,7 +33,7 @@
 #include "pico/sem.h"
 
 // Include Pico libraries
-// #include "pico/multicore.h"
+#include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "pico/util/queue.h"
 
@@ -654,20 +654,6 @@ static PT_THREAD(protothread_state(struct pt *pt)) {
 
     global_state.ambient_light = left_encoder_count * LEFT_ENC_INC;
 
-    // if (count == 20) {
-    //   printf("Camera: (%.2f, %.2f, %.2f), "
-    //          "Yaw: %.2f, Pitch: %.2f, "
-    //          "Mode: %s, "
-    //          "L Encoder: %ld, R Encoder: %ld\n",
-    //          global_state.camera_loc.x, global_state.camera_loc.y,
-    //          global_state.camera_loc.z, global_state.yaw, global_state.pitch,
-    //          target_yaw ? "YAW" : "PITCH", (long)left_encoder_count,
-    //          (long)right_encoder_count);
-    //   count = 0;
-    // } else {
-    //   count++;
-    // }
-
     // Check for timeout of the frame
     cyw43_arch_lwip_begin();
     if (frame_in_progress &&
@@ -711,6 +697,19 @@ static PT_THREAD(protothread_frame(struct pt *pt)) {
 }
 
 // -------------------------------------------------------------
+//                          Core 1
+// -------------------------------------------------------------
+
+// Core 1 only runs the display. DVIinit() installs the DMA interrupt on the
+// core that calls it, so the time-critical scanline interrupt runs here, away
+// from WiFi, lwIP and everything else on core 0.
+void core1_main(void) {
+  DVIinit();
+  while (true)
+    __wfi(); // sleep until the next interrupt
+}
+
+// -------------------------------------------------------------
 //                              main
 // -------------------------------------------------------------
 
@@ -736,18 +735,15 @@ int main() {
     printf("Failed connection.\n");
   }
 
-  // Initialize DVI
-  DVIinit();
+  // Initialize DVI on core 1 (sys_clock_actual is already set above)
+  multicore_reset_core1();
+  multicore_launch_core1(core1_main);
 
   // Initialize ADC
   adc_setup();
 
   // Initialize GPIOs and interrupts
   gpio_setup();
-
-  //   // Initialize second core
-  //   multicore_reset_core1();
-  //   multicore_launch_core1(&core1_main);
 
   // Initialize queue and sempahore
   queue_init(&rx_queue, sizeof(udp_msg_t),

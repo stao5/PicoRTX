@@ -135,8 +135,16 @@ static bool vactive_cmdlist_posted = false;
 
 int start_frame;
 
+// Counts interrupts that arrived too late: the other channel had already
+// finished too, so the channel we reload may have restarted with stale
+// settings (which breaks the video timing).
+volatile uint32_t dvi_late = 0;
+
 void __scratch_x("") dma_irq_handler() {
   uint ch_num = dma_pong ? DMACH_PONG : DMACH_PING;
+  uint other_ch = dma_pong ? DMACH_PING : DMACH_PONG;
+  if (dma_channel_get_irq0_status(other_ch))
+    dvi_late++;
   if (!dma_channel_get_irq0_status(ch_num))
     return;
   dma_channel_hw_t *ch = &dma_hw->ch[ch_num];
