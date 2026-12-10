@@ -131,7 +131,7 @@ _Static_assert(sizeof(bench_report_t) == 20, "report wire size");
 // Benchmark uses a fixed scene and a longer deadline to avoid
 // truncating slow single-worker frames. Normal mode keeps the old deadline.
 #if BENCHMARK_ENABLE
-#define FRAME_TIMEOUT_US 5000000u
+#define FRAME_TIMEOUT_US 300000u
 #define BENCHMARK_FRAMES 100u
 #define BENCH_WARMUP_FRAMES 5u
 #define BENCH_RTT_SAMPLES 100u
