@@ -1,4 +1,4 @@
-# distributed-pico
+# PicoRTX
 
 ## ECE 4760 Final Project: PicoRTX
 
